@@ -44,7 +44,15 @@ import {
     isToolChoice,
     toolChoiceFromWire,
 } from '../../../protocols/openaiCompatible/openaiParams.js';
-import { buildCostsOverride } from '../../../interfaces/chat/utils/pricing.js';
+import {
+    warnUnpricedUsage,
+    warnUnreadUsageFields,
+} from '../../../interfaces/chat/utils/meterChatUsage.js';
+import {
+    buildCostsOverride,
+    priceTrackedUsage,
+    type UnpricedUsageKey,
+} from '../../../interfaces/chat/utils/pricing.js';
 import { serviceSpeedCosts } from '../../../interfaces/chat/utils/serviceSpeed.js';
 import type {
     AIChatStream,
@@ -235,6 +243,23 @@ const iterationDetails = (it: any) => ({
         0,
     cacheWrite1hTokens: it?.cache_creation?.ephemeral_1h_input_tokens ?? 0,
 });
+
+/** The raw Anthropic usage fields `#meter` reads. */
+export const ANTHROPIC_USAGE_FIELDS: ReadonlySet<string> = new Set([
+    'input_tokens',
+    'output_tokens',
+    'cache_creation_input_tokens',
+    'cache_creation.ephemeral_5m_input_tokens',
+    'cache_creation.ephemeral_1h_input_tokens',
+    'cache_read_input_tokens',
+    'output_tokens_details.thinking_tokens',
+    'thinking_tokens',
+    'server_tool_use.web_search_requests',
+    'server_tool_use.web_fetch_requests',
+    'iterations',
+    'speed',
+    'service_tier',
+]);
 
 const COUNT_TOKENS_FIELDS = [
     'model',
@@ -448,6 +473,7 @@ export class ClaudeProvider implements IChatProvider {
             });
             const { usage, costs, details } = metered;
             this.#record(metered, modelUsed, Context.get('actor'));
+            this.#warnUnread((msg as Message).usage, modelUsed);
 
             // A rerun of a declined request uploads the files again.
             if (nativeMsg.stop_reason === 'refusal') restoreUploads();
@@ -1407,6 +1433,19 @@ export class ClaudeProvider implements IChatProvider {
             ...(costs.advisor ?? {}),
         });
         chatStream.end({ ...usage.executor, ...(usage.advisor ?? {}) });
+        this.#warnUnread(finalUsage, modelUsed);
+    }
+
+    /**
+     * After the charge is recorded, so the check can't cost a completion its
+     * bill.
+     */
+    #warnUnread(raw: unknown, modelUsed: IChatModel): void {
+        warnUnreadUsageFields(
+            this.meteringModelKey(modelUsed.id),
+            raw,
+            ANTHROPIC_USAGE_FIELDS,
+        );
     }
 
     #warnUnknownBlockOnce(type: string) {
@@ -1436,6 +1475,7 @@ export class ClaudeProvider implements IChatProvider {
             usage,
             costs,
             advisorModel,
+            unpriced,
         }: {
             usage: {
                 executor: Record<string, number>;
@@ -1446,6 +1486,7 @@ export class ClaudeProvider implements IChatProvider {
                 advisor?: Record<string, number>;
             };
             advisorModel?: IChatModel;
+            unpriced: UnpricedUsageKey[];
         },
         modelUsed: IChatModel,
         actor: Parameters<MeteringService['utilRecordUsageObject']>[1],
@@ -1464,6 +1505,7 @@ export class ClaudeProvider implements IChatProvider {
                 costs.advisor,
             );
         }
+        warnUnpricedUsage(this.meteringModelKey(modelUsed.id), unpriced);
     }
 
     #meter(
@@ -1486,6 +1528,8 @@ export class ClaudeProvider implements IChatProvider {
          * priciest-fallback).
          */
         advisorModel?: IChatModel;
+        /** Executor keys billed at a base rate; none for an unbilled refusal. */
+        unpriced: UnpricedUsageKey[];
     } {
         raw = raw ?? {};
         // Reported as upstream sent it; the folded totals below are for billing.
@@ -1606,8 +1650,11 @@ export class ClaudeProvider implements IChatProvider {
         const billed =
             stop.reason !== 'refusal' ||
             isRefusalBilled(stop.details, exec.output_tokens);
-        const executorCosts = billed
-            ? buildCostsOverride(executorUsage, billingModel)
+        const pricedExecutor = billed
+            ? priceTrackedUsage(executorUsage, billingModel)
+            : undefined;
+        const executorCosts = pricedExecutor
+            ? pricedExecutor.costs
             : Object.fromEntries(
                   Object.keys(executorUsage).map((key) => [key, 0]),
               );
@@ -1692,6 +1739,7 @@ export class ClaudeProvider implements IChatProvider {
             },
             details,
             advisorModel,
+            unpriced: pricedExecutor?.unpriced ?? [],
         };
     }
 
