@@ -50,6 +50,7 @@ import { PREFLIGHT_MAX_AGE, type RouteOptions } from '../../core/http/types.js';
 import { verify as verifyOtp } from '../../services/auth/OTPUtil.js';
 import { expandTildePath } from '../../services/fs/resolveNode.js';
 import { rootShowsHome } from '../../services/fs/rootListing.js';
+import type { WriteResponse } from '../../services/fs/types.js';
 import {
     maskEntryPath,
     maskPathForRequest,
@@ -74,6 +75,7 @@ import {
     parseLockTimeout,
     refreshLock,
 } from './locks.js';
+import { preconditionsHold } from './preconditions.js';
 import {
     DAV_AUTH_FAILURE_IP_LIMIT,
     DAV_AUTH_FAILURE_LIMIT,
@@ -219,7 +221,7 @@ export class WebDAVController extends PuterController {
 
     @Delete(DAV_ROUTE, DAV_ROUTE_OPTIONS)
     delete(req: Request, res: Response): Promise<void> {
-        return this.#serve(req, res, (ctx) => this.#delete(res, ctx));
+        return this.#serve(req, res, (ctx) => this.#delete(req, res, ctx));
     }
 
     @Copy(DAV_ROUTE, DAV_ROUTE_OPTIONS)
@@ -320,10 +322,15 @@ export class WebDAVController extends PuterController {
         // Expand `~`/`~/...` against the authenticated actor's username.
         // WebDAV doesn't standardize `~`, but some clients do — and the
         // pre-existing behaviour silently expanded it via the FS store.
-        const davPath = await resolveSharePath(
-            this.stores.fsEntry,
-            actor,
-            expandTildePath(decodeURIComponent(req.path), actor.user.username),
+        const davPath = withoutTrailingSlash(
+            await resolveSharePath(
+                this.stores.fsEntry,
+                actor,
+                expandTildePath(
+                    decodeURIComponent(req.path),
+                    actor.user.username,
+                ),
+            ),
         );
 
         return {
@@ -919,6 +926,26 @@ export class WebDAVController extends PuterController {
             .end();
     }
 
+    // Decided on the primary's row: a cached copy can carry an old ETag.
+    async #assertPreconditions(
+        req: Request,
+        entry: FSEntry | null,
+    ): Promise<void> {
+        if (
+            req.headers['if-match'] === undefined &&
+            req.headers['if-none-match'] === undefined
+        ) {
+            return;
+        }
+        const current =
+            entry &&
+            (await this.stores.fsEntry.getEntryByUuidFromPrimary(entry.uuid));
+        const targetEtag = current && entryEtag(current.uuid, current.modified);
+        if (!preconditionsHold(req.headers, targetEtag)) {
+            throw preconditionFailed();
+        }
+    }
+
     // -- PUT ---------------------------------------------------------
 
     async #put(
@@ -953,6 +980,7 @@ export class WebDAVController extends PuterController {
             throw new HttpError(400, 'Missing Content-Length', {
                 legacyCode: 'bad_request',
             });
+        await this.#assertPreconditions(req, existing);
 
         // Expect: 100-continue
         if (req.headers.expect === '100-continue') {
@@ -961,15 +989,38 @@ export class WebDAVController extends PuterController {
             );
         }
 
-        const writeResult = await this.services.fs.write(userId, {
-            fileMetadata: {
-                path: davPath,
-                size: contentLength,
-                overwrite: true,
-                createMissingParents: true,
-            },
-            fileContent: req,
-        });
+        const createOnly = isCreateOnly(req);
+        let writeResult: WriteResponse;
+        try {
+            writeResult = await this.services.fs.write(userId, {
+                fileMetadata: {
+                    path: davPath,
+                    size: contentLength,
+                    overwrite: !createOnly,
+                    createMissingParents: true,
+                },
+                fileContent: req,
+            });
+        } catch (err) {
+            // A file created since the check refuses a create-only write.
+            let createdSince: FSEntry | null = null;
+            if (
+                createOnly &&
+                err instanceof HttpError &&
+                err.statusCode === 409
+            ) {
+                try {
+                    createdSince = await this.stores.fsEntry.getEntryByPath(
+                        davPath,
+                        { useTryHardRead: true, skipCache: true },
+                    );
+                } catch {
+                    // The write's own 409 is the better answer.
+                }
+            }
+            if (createdSince) throw preconditionFailed();
+            throw err;
+        }
 
         this.#emitGuiEvent(
             existing ? 'outer.gui.item.updated' : 'outer.gui.item.added',
@@ -989,6 +1040,7 @@ export class WebDAVController extends PuterController {
     // -- DELETE -------------------------------------------------------
 
     async #delete(
+        req: Request,
         res: Response,
         { actor, davPath, lockToken }: DavContext,
     ): Promise<void> {
@@ -1001,6 +1053,7 @@ export class WebDAVController extends PuterController {
         const entry = await this.stores.fsEntry.getEntryByPath(davPath);
         if (!entry) throw davNotFound();
         await this.#assertAccess(actor, entry.path, 'write');
+        await this.#assertPreconditions(req, entry);
 
         await this.services.fs.remove(userId, { entry, recursive: true });
         this.#emitGuiEvent('outer.gui.item.removed', entry);
@@ -1050,6 +1103,7 @@ export class WebDAVController extends PuterController {
                 'Destination parent missing or not a directory',
                 { legacyCode: 'dest_is_not_a_directory' },
             );
+        await this.#assertPreconditions(req, source);
 
         const transfer = {
             source,
@@ -1309,8 +1363,22 @@ export class WebDAVController extends PuterController {
         }
         // The destination is addressed the same way as the request path, so a
         // client that browsed into a share names its target the same way too.
-        return resolveSharePath(this.stores.fsEntry, Context.get('actor'), raw);
+        return withoutTrailingSlash(
+            await resolveSharePath(
+                this.stores.fsEntry,
+                Context.get('actor'),
+                raw,
+            ),
+        );
     }
+}
+
+/**
+ * Clients address collections as `/dir/` or `/dir` interchangeably; locks are
+ * keyed by path, so both must name the same one.
+ */
+function withoutTrailingSlash(path: string): string {
+    return path.replace(/(?<=.)\/+$/u, '');
 }
 
 // -- Middleware helpers -----------------------------------------------
@@ -1362,6 +1430,20 @@ function sendDavError(res: Response, err: unknown): void {
     }
     console.error('[webdav] unhandled error', err);
     res.status(500).send('Internal Server Error');
+}
+
+function preconditionFailed(): HttpError {
+    return new HttpError(412, 'Precondition Failed', {
+        legacyCode: 'conflict',
+    });
+}
+
+/** `If-None-Match: *` alone: create only, never overwrite. */
+function isCreateOnly(req: Request): boolean {
+    return (
+        req.headers['if-match'] === undefined &&
+        req.headers['if-none-match']?.trim() === '*'
+    );
 }
 
 /** Nothing there — or nothing the caller may know is there; they read alike. */
