@@ -2,6 +2,11 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 4, 2026
+
+- Fixed [`puter.ai.chat()`](/AI/chat/) dropping the `top_p` and `service_tier` options. Both are now sent with the request, and an explicit `serviceSpeed` takes precedence over `service_tier`.
+- Fixed [`puter.ai.chat()`](/AI/chat/) rejecting with an internal error when a model answered without reporting its token usage on a call that set `serviceSpeed`, or when an xAI or Azure-hosted model did so on any call. The call returns the response.
+
 ## December 3, 2026
 
 - Fixed [`puter.hosting.create()`](/Hosting/create/) rejecting a full `sub.puter.site` or `sub.puter.com` host passed as `subdomain` in its options form. The host is reduced to the bare subdomain label, as it is in the positional form.
