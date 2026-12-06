@@ -801,6 +801,27 @@ describe('WebDAVController', () => {
             return captured;
         };
 
+        /** Wrong passwords on `dav`, the way it charges them. */
+        const spendDavBudget = async (
+            user: Parameters<
+                typeof server.services.signIn.recordPasswordFailure
+            >[1],
+            times: number,
+        ) => {
+            for (let i = 0; i < times; i++) {
+                await server.services.signIn.reservePasswordAttempt(
+                    user,
+                    Promise.resolve(null),
+                    'webdav',
+                );
+                await server.services.signIn.recordPasswordFailure(
+                    makeReq({ method: 'PROPFIND', ip: '198.51.100.71' }),
+                    user,
+                    'webdav',
+                );
+            }
+        };
+
         const watch = <K extends 'puter.signin' | 'puter.signin.validate'>(
             key: K,
             userUuid: string,
@@ -921,7 +942,7 @@ describe('WebDAVController', () => {
             expect(captured.statusCode).toBe(429);
         });
 
-        it('spends the /login password budget on a wrong password', async () => {
+        it('keeps wrong passwords out of the /login budget', async () => {
             const { id, username } = await makeSignInUser();
             for (let i = 0; i < 10; i++) {
                 const captured = await propfindFrom(
@@ -932,7 +953,7 @@ describe('WebDAVController', () => {
                 expect(captured.statusCode).toBe(401);
             }
             const user = (await server.stores.user.getById(id))!;
-            // Ten more at /login make twenty.
+            // Ten more at /login would make twenty in a shared budget.
             for (let i = 0; i < 10; i++) {
                 await server.services.signIn.reservePasswordAttempt(
                     user,
@@ -948,7 +969,204 @@ describe('WebDAVController', () => {
                 Promise.resolve(null),
             );
             await attempt.release();
-            expect(attempt.locked).toBe(true);
+            expect(attempt.locked).toBe(false);
+
+            // The ten on `dav` went to its own budget: ten more spend it.
+            await spendDavBudget(user, 10);
+            const davAttempt =
+                await server.services.signIn.reservePasswordAttempt(
+                    user,
+                    Promise.resolve(null),
+                    'webdav',
+                );
+            await davAttempt.release();
+            expect(davAttempt.locked).toBe(true);
+        });
+
+        it('answers 429 whatever the password once its own budget is spent', async () => {
+            const { id, uuid, username } = await makeSignInUser();
+            const alarm = vi.spyOn(server.clients.alarm, 'create');
+            const email = vi
+                .spyOn(server.clients.email, 'send')
+                .mockResolvedValue(null);
+            try {
+                // An address that signed in before the budget was spent.
+                const known = '198.51.100.70';
+                expect(
+                    (await propfindFrom(username, 'correct-horse', known))
+                        .statusCode,
+                ).toBe(207);
+
+                const user = (await server.stores.user.getById(id))!;
+                await spendDavBudget(user, 20);
+
+                const right = await propfindFrom(
+                    username,
+                    'correct-horse',
+                    '198.51.100.72',
+                );
+                expect(right.statusCode).toBe(429);
+                const wrong = await propfindFrom(
+                    username,
+                    'wrong',
+                    '198.51.100.73',
+                );
+                expect(wrong.statusCode).toBe(429);
+                expect(wrong.body).toBe(right.body);
+                expect(wrong.headers).toEqual(right.headers);
+
+                // Refused sign-ins leave the known address working.
+                for (let i = 0; i < 11; i++) {
+                    const retry = await propfindFrom(
+                        username,
+                        'correct-horse',
+                        '198.51.100.72',
+                    );
+                    expect(retry.body).toBe(right.body);
+                }
+
+                expect(
+                    (await propfindFrom(username, 'wrong', known)).statusCode,
+                ).toBe(401);
+                expect(
+                    (await propfindFrom(username, 'correct-horse', known))
+                        .statusCode,
+                ).toBe(207);
+
+                // /login is untouched, and its owner notice stays unsent.
+                const attempt =
+                    await server.services.signIn.reservePasswordAttempt(
+                        user,
+                        Promise.resolve(null),
+                    );
+                await attempt.release();
+                expect(attempt.locked).toBe(false);
+                const raised = alarm.mock.calls.filter(([alarmId]) =>
+                    alarmId.includes(uuid),
+                );
+                expect(raised).toHaveLength(1);
+                expect(raised[0]![0]).toBe(`auth:webdav-locked:${uuid}`);
+                expect(raised[0]![2]).toMatchObject({
+                    channel: 'webdav',
+                    ip: '198.51.100.71',
+                });
+                expect(
+                    email.mock.calls.filter(
+                        ([, template]) =>
+                            template === 'login_locked_notification',
+                    ),
+                ).toHaveLength(0);
+            } finally {
+                alarm.mockRestore();
+                email.mockRestore();
+            }
+        });
+    });
+
+    describe('Basic-auth answers while the wrong-password budget is spent', () => {
+        const makeUser = async (fields: Record<string, unknown> = {}) => {
+            const username = `webdav-lk-${Math.random().toString(36).slice(2, 10)}`;
+            const created = await server.stores.user.create({
+                username,
+                uuid: uuidv4(),
+                password: await bcryptHash('correct-horse', 4),
+                email: `${username}@test.local`,
+                free_storage: 100 * 1024 * 1024,
+                requires_email_confirmation: false,
+            });
+            await server.stores.user.update(created.id, {
+                email_confirmed: 1,
+                ...fields,
+            });
+            await generateDefaultFsentries(
+                server.clients.db,
+                server.stores.user,
+                created,
+            );
+            const user = (await server.stores.user.getById(created.id, {
+                force: true,
+            }))!;
+            for (let i = 0; i < 20; i++) {
+                await server.services.signIn.reservePasswordAttempt(
+                    user,
+                    Promise.resolve(null),
+                    'webdav',
+                );
+                await server.services.signIn.recordPasswordFailure(
+                    makeReq({ method: 'PROPFIND', ip: '198.51.100.80' }),
+                    user,
+                    'webdav',
+                );
+            }
+            return username;
+        };
+
+        const propfind = async (
+            username: string,
+            password: string,
+            ip: string,
+        ) => {
+            const { res, captured } = makeRes();
+            await dispatchMiddleware(
+                makeReq({
+                    method: 'PROPFIND',
+                    headers: { authorization: basicAuth(username, password) },
+                    ip,
+                }),
+                res,
+                noop,
+            );
+            return captured;
+        };
+
+        it('answers a two-factor account alike for a short, a wrong and a right credential', async () => {
+            const secret = otpCreateSecret('webdav-lk').secret;
+            const username = await makeUser({
+                otp_enabled: 1,
+                otp_secret: secret,
+            });
+            const code = new TOTP({
+                secret,
+                algorithm: 'SHA1',
+                digits: 6,
+                period: 30,
+            }).generate();
+            const answers = [
+                await propfind(username, 'abc', '198.51.100.81'),
+                await propfind(username, 'wrong-horse000000', '198.51.100.82'),
+                await propfind(username, 'correct-horse000000', '198.51.100.83'),
+                await propfind(
+                    username,
+                    `correct-horse${code}`,
+                    '198.51.100.84',
+                ),
+            ];
+            for (const answer of answers) {
+                expect(answer.statusCode).toBe(429);
+                expect(answer.body).toBe(answers[0]!.body);
+                expect(answer.headers).toEqual(answers[0]!.headers);
+            }
+        });
+
+        it('answers ahead of the account gates', async () => {
+            const username = await makeUser({ suspended: 1 });
+            const answer = await propfind(
+                username,
+                'correct-horse',
+                '198.51.100.87',
+            );
+            expect(answer.statusCode).toBe(429);
+        });
+
+        it('never holds an account with no email', async () => {
+            const username = await makeUser({ email: null });
+            expect(
+                (await propfind(username, 'wrong', '198.51.100.85')).statusCode,
+            ).toBe(401);
+            expect(
+                (await propfind(username, 'correct-horse', '198.51.100.86'))
+                    .statusCode,
+            ).toBe(207);
         });
     });
 
