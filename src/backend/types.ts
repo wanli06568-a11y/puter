@@ -326,11 +326,6 @@ export interface IAIProviderConfig {
      * ElevenLabs, Ollama).
      */
     apiBaseUrl?: string;
-    /**
-     * Azure AI Foundry deployment endpoint (azure-openai). Required alongside
-     * `apiKey`.
-     */
-    apiURL?: string;
     /** Cloudflare account id. */
     accountId?: string;
     /** ElevenLabs default voice id. */
@@ -488,6 +483,11 @@ export interface ISecureCorsProxyConfig {
 export interface IWispConfig {
     /** WISP relay server address returned to clients on token create. */
     server?: string;
+    /**
+     * Shared secret relays send to report usage and check quotas. Unset refuses
+     * those requests.
+     */
+    internal_auth_secret?: string;
     [key: string]: unknown;
 }
 
@@ -853,6 +853,11 @@ interface IConfigOptional {
      * Off by default; `timeoutMs` defaults to 2000.
      */
     pwnedPasswords?: { enabled?: boolean; timeoutMs?: number };
+    /**
+     * Refuse password sign-in over WebDAV for the built-in admin accounts,
+     * which then sign in there with an access token only. Off by default.
+     */
+    davAdminTokenOnly?: boolean;
     /** Don't launch browser when starting. */
     no_browser_launch: boolean;
     /** Disable dev-time frontend webpack watchers. */
