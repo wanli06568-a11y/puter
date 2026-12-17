@@ -37,6 +37,15 @@ type GuiEvent<R = Record<string, unknown>> = {
 // The entry arrives under several aliases, for handlers of any vintage.
 type FsCreateEvent = { node: FSEntry; entry: FSEntry; uid: string };
 
+/** Who a file or folder was shared with, in whichever way they were named. */
+export type ShareEventRecipient =
+    | { kind: 'user'; userId: number; username: string }
+    | { kind: 'team'; teamUid: string; name: string | null }
+    /** An invite to an address with no confirmed account. */
+    | { kind: 'email'; email: string }
+    /** Anyone with the link. */
+    | { kind: 'anyone' };
+
 /** Accounts by id, and session or access token ids. */
 export type AuthForget = { userIds?: number[]; credentialIds?: string[] };
 
@@ -92,6 +101,15 @@ export type SignInMethod =
     | 'recovery_code'
     | 'oidc'
     | 'webdav';
+
+/** What an address given to `email.validate` is for. */
+export type EmailValidateSource =
+    | 'signup'
+    | 'save_account'
+    | 'change_email'
+    | 'confirm_email'
+    | 'oidc'
+    | 'team';
 
 /** The AI requests checked through `ai.prompt.validate`. */
 export type AiPromptKind = 'chat' | 'realtime';
@@ -394,6 +412,11 @@ export type EventMap = {
         /** The account row without credentials or single-use tokens. */
         user: Record<string, unknown>;
         method: SignInMethod;
+        /**
+         * The identity provider that vouched for this sign-in, for `oidc` and
+         * for the second factor that completes one.
+         */
+        oidc_provider: string | null;
         ip: string | null;
         user_agent: string | null;
         tls_fingerprint: string | null;
@@ -424,6 +447,21 @@ export type EventMap = {
         requires_phone_verification: boolean;
         requires_card_verification: boolean;
         /** Shown to a refused user as the Request Code. */
+        trail_id: string | undefined;
+    };
+    /**
+     * A request from a client that sends its password every time, between its
+     * sign-ins, via `emitAndWait` once the password is verified. A listener
+     * refuses with `allow = false`; keep it to checks that need no I/O for most
+     * accounts. One that throws counts as no opinion.
+     */
+    'puter.signin.continue': {
+        /** The account row without credentials or single-use tokens. */
+        user: Record<string, unknown>;
+        method: 'webdav';
+        allow: boolean;
+        message: string | null;
+        code: string | null;
         trail_id: string | undefined;
     };
     /** After a sign-in's session exists, signups included. */
@@ -465,8 +503,36 @@ export type EventMap = {
         ip: string | null;
         tls_fingerprint: string | null;
     };
+    /**
+     * An identity a provider vouched for, via `emitAndWait`, before it is
+     * matched to an account by email or given a new one. A listener refuses
+     * with `allow = false`; one that throws counts as no opinion, and what it
+     * set is undone.
+     */
+    'oidc.account.validate': {
+        provider: string;
+        sub: string;
+        email: string | null;
+        email_verified: boolean;
+        /** Every claim the caller has for the identity. */
+        claims: Record<string, unknown>;
+        /** The account already linked to the identity, without credentials. */
+        user: Record<string, unknown> | null;
+        allow: boolean;
+        message: string | null;
+        /** Shown to the user if it is one the OIDC redirects know. */
+        code: string | null;
+        /** Set by a listener that created or changed the matching account. */
+        accounts_changed: boolean;
+    };
     'email.validate': {
         email: string;
+        /** Null when the caller only wants the address checked. */
+        source: EmailValidateSource | null;
+        /** The account that will hold the address, once there is one. */
+        user_id: number | null;
+        /** That account's present address. */
+        current_email: string | null;
         allow: boolean;
         message: string | null;
         [key: string]: unknown;
@@ -656,6 +722,19 @@ export type EventMap = {
         old_email: string | null;
         new_email: string;
     };
+    /** `viaRecovery`: set from a recovery link, by someone not signed in. */
+    'user.password-changed': { userId: number; viaRecovery: boolean };
+    'user.2fa-changed': { userId: number; enabled: boolean };
+    /**
+     * An access token the account made for itself. Those an app or another
+     * token makes are not announced.
+     */
+    'user.access-token-created': {
+        userId: number;
+        label: string | null;
+        fullAccess: boolean;
+    };
+    'user.access-token-revoked': { userId: number; label: string | null };
     /** An account was suspended, or its suspension lifted. Local events. */
     'user.suspended': { userId: number };
     'user.unsuspended': { userId: number };
@@ -753,6 +832,25 @@ export type EventMap = {
         fromUserId?: number;
     };
     'fs.remove.node': { node: FSEntry; entry: FSEntry; target: FSEntry };
+    /**
+     * What a delete was asked for, once per call; `fs.remove.node` names each
+     * entry that went with it. `contentsOnly`: the folder was emptied and is
+     * still there. Not emitted for a removal nobody asked for.
+     */
+    'fs.remove.root': {
+        node: FSEntry;
+        entry: FSEntry;
+        uid: string;
+        contentsOnly: boolean;
+    };
+    /** What a copy was asked for, once per call, as `fs.remove.root` is. */
+    'fs.copy.root': { source: FSEntry; copy: FSEntry };
+    /**
+     * A file's contents are about to be served to whoever asked for them. A
+     * ranged read emits one per request. Reads the server makes for itself, and
+     * hosted sites, emit none.
+     */
+    'fs.read.file': { node: FSEntry; entry: FSEntry; uid: string };
     'fs.write.file': { node: FSEntry; entry: FSEntry; target: FSEntry };
     /** A new entry, one key per flavor; `fs.write.file` is the overwrite. */
     'fs.create.file': FsCreateEvent;
@@ -782,6 +880,32 @@ export type EventMap = {
      * add to `extra` after your own awaits, never `extra += await x`.
      */
     'storage.quota.bonus': { userId: number; userUuid?: string; extra: number };
+
+    // ---- Sharing ----
+    /**
+     * Access was given or its mode changed, once per call. With `isNew` false,
+     * the recipient already had some access from this issuer. An invite emits
+     * again for the account that claims it.
+     */
+    'share.granted': {
+        entry: FSEntry;
+        issuerUserId: number;
+        recipient: ShareEventRecipient;
+        mode: string;
+        isNew: boolean;
+    };
+    /**
+     * Access was taken back, once per call, whatever else was withdrawn with
+     * it. Deleting or handing over the item emits none.
+     */
+    'share.withdrawn': {
+        entry: FSEntry;
+        /** Who took it back: not always who gave it. */
+        actorUserId: number;
+        recipient: ShareEventRecipient;
+        /** Null when unknown, or when several modes were withdrawn. */
+        mode: string | null;
+    };
 
     // ---- Key-value ----
     /**
