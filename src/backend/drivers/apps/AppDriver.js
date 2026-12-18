@@ -305,7 +305,9 @@ export class AppDriver extends PuterDriver {
         return this.#toClient(app, actor);
     }
 
-    async read({ uid, id, params = {}, ...rest } = {}) {
+    async read({ uid, id, params: rawParams, ...rest } = {}) {
+        // Clients may send a null `params`, which a default wouldn't cover.
+        const params = rawParams ?? {};
         const actor = requireContextActor();
         const app =
             !uid && id?.url !== undefined
@@ -350,7 +352,7 @@ export class AppDriver extends PuterDriver {
      * reachable only by name or uid, through `read` and `/query/app`.
      */
     async select(args = {}) {
-        const { params = {} } = args;
+        const params = args.params ?? {};
         const actor = requireContextActor();
         this.#requireUserOrAppActor(actor);
 
@@ -610,17 +612,15 @@ export class AppDriver extends PuterDriver {
     async #validateInput(object, { isCreate, existing }) {
         const out = {};
 
+        // `name`, `title` and `index_url` can be left out of an update, but
+        // never cleared: a null one is refused like a missing one on create.
         if (isCreate || object.name !== undefined) {
             out.name = validateString(object.name, {
                 key: 'name',
                 maxLen: APP_NAME_MAX_LEN,
                 regex: APP_NAME_REGEX,
-                required: isCreate,
             });
-            if (
-                out.name !== existing?.name &&
-                isReservedAppName(out.name ?? '')
-            ) {
+            if (out.name !== existing?.name && isReservedAppName(out.name)) {
                 throw new HttpError(400, '`name` is reserved', {
                     legacyCode: 'bad_request',
                 });
@@ -630,7 +630,6 @@ export class AppDriver extends PuterDriver {
             out.title = validateString(object.title, {
                 key: 'title',
                 maxLen: APP_TITLE_MAX_LEN,
-                required: isCreate,
             });
         }
         if (object.description !== undefined) {
@@ -645,7 +644,6 @@ export class AppDriver extends PuterDriver {
             out.index_url = validateUrl(object.index_url, {
                 key: 'index_url',
                 maxLen: 3000,
-                required: isCreate,
                 protocols: WEB_AND_EXTENSION_PROTOCOLS,
             });
             if (out.index_url) {

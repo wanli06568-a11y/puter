@@ -1945,6 +1945,93 @@ describe('AppDriver.select additional branches', () => {
     });
 });
 
+// -- null fields on update --
+
+describe('AppDriver.update null fields', () => {
+    it.each(['name', 'title', 'index_url'])(
+        'refuses a null `%s` with 400 and keeps the stored value',
+        async (key) => {
+            const { actor } = await makeUser();
+            const created = await withActor(actor, () =>
+                driver.create({
+                    object: {
+                        name: uniqueName('null-field'),
+                        title: 't',
+                        index_url: uniqueIndexUrl(),
+                    },
+                }),
+            );
+
+            for (const method of ['update', 'upsert'] as const) {
+                await expect(
+                    withActor(actor, () =>
+                        driver[method]({
+                            uid: created.uid,
+                            object: { [key]: null },
+                        }),
+                    ),
+                ).rejects.toMatchObject({
+                    statusCode: 400,
+                    legacyCode: 'bad_request',
+                });
+            }
+
+            const stored = await withActor(actor, () =>
+                driver.read({ uid: created.uid }),
+            );
+            expect(stored[key]).toBe(created[key]);
+        },
+    );
+
+    it('still clears a nullable field', async () => {
+        const { actor } = await makeUser();
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('null-desc'),
+                    title: 't',
+                    description: 'd',
+                    index_url: uniqueIndexUrl(),
+                },
+            }),
+        );
+        const updated = await withActor(actor, () =>
+            driver.update({ uid: created.uid, object: { description: null } }),
+        );
+        expect(updated.description).toBeNull();
+    });
+});
+
+// -- null params --
+
+describe('AppDriver null params', () => {
+    it('reads and lists as if `params` were absent', async () => {
+        const { actor } = await makeUser();
+        const created = await withActor(actor, () =>
+            driver.create({
+                object: {
+                    name: uniqueName('null-params'),
+                    title: 't',
+                    index_url: uniqueIndexUrl(),
+                },
+            }),
+        );
+
+        const [read, readNull, list, listNull] = await withActor(actor, () =>
+            Promise.all([
+                driver.read({ uid: created.uid }),
+                driver.read({ uid: created.uid, params: null }),
+                driver.select({}),
+                driver.select({ params: null }),
+            ]),
+        );
+
+        expect(readNull).toEqual(read);
+        expect(listNull).toHaveLength(1);
+        expect(listNull).toEqual(list);
+    });
+});
+
 // -- select pagination --
 
 describe('AppDriver.select pagination', () => {

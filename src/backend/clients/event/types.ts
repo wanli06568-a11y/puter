@@ -20,6 +20,7 @@ import type {
     Response as ExpressResponse,
 } from 'express';
 import { Actor } from '../../core';
+import type { TeamStanding } from '../../core/teams';
 import type { EmailTemplateName } from '../email/templates';
 import type { SenderAuthOutcome } from '../../services/email/mailbox';
 import type { UsageInput } from '../../services/metering/types';
@@ -464,6 +465,24 @@ export type EventMap = {
         code: string | null;
         trail_id: string | undefined;
     };
+    /**
+     * Which sign-in an email domain's addresses use, asked before a form shows
+     * its password fields, via `emitAndWait` with a short deadline. A listener
+     * sees only the domain, so the answer can't depend on whether an account
+     * exists. One that throws or leaves `sso` malformed counts as no answer.
+     */
+    'puter.signin.options': {
+        /** The part of the address after its last `@`, lower-cased. */
+        domain: string;
+        sso: {
+            /** The provider's id, as the provider listing gives it. */
+            provider: string;
+            /** The provider's name, for display. */
+            label: string;
+            /** False when a password works for the domain too. */
+            required: boolean;
+        } | null;
+    };
     /** After a sign-in's session exists, signups included. */
     'puter.signin': {
         user_id: number;
@@ -877,9 +896,16 @@ export type EventMap = {
     };
     /**
      * Bytes to add to a user's storage allowance. Listeners run concurrently:
-     * add to `extra` after your own awaits, never `extra += await x`.
+     * add to `extra` after your own awaits, never `extra += await x`. `atLeast`
+     * is what the whole allowance, base included, must come to; raise it, never
+     * lower it.
      */
-    'storage.quota.bonus': { userId: number; userUuid?: string; extra: number };
+    'storage.quota.bonus': {
+        userId: number;
+        userUuid?: string;
+        extra: number;
+        atLeast?: number;
+    };
 
     // ---- Sharing ----
     /**
@@ -1307,6 +1333,12 @@ export type EventMap = {
     'outer.pubsub.auth.forget': AuthForget;
 
     /**
+     * What these accounts' team holds them to changed: its policy, their role
+     * in it, or its 2FA rule. Whatever they have open is checked again.
+     */
+    'outer.pubsub.team.limitsChanged': { userIds: number[] };
+
+    /**
      * A grant was withdrawn, so whatever was standing on it has to be settled
      * rather than left to fail its next check.
      *
@@ -1338,6 +1370,8 @@ export type EventMap = {
         };
         /** False for an app actor: add only `subscribed` / `paid_storage` then. */
         isUser: boolean;
+        /** What the account is in its teams; undefined when not known. */
+        standing?: TeamStanding | null;
     };
     'wisp.get-policy': {
         app: unknown;

@@ -33,10 +33,55 @@ const needsTeams = (
  */
 const tag = () => Math.random().toString(36).slice(2, 8);
 
-type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean };
+type Team = { uid: string; name: string | null; handle: string | null; isOwner: boolean; role: string };
 
 const makeTeam = async (t: TestContext, label: string): Promise<Team> =>
     (await t.puter.teams.create({ name: `Teams Suite ${label}`, handle: `ts-${label}-${tag()}` })) as Team;
+
+/**
+ * Run as the second user, whose mutation budget the other tests leave alone.
+ * `runAsApp` runs its argument as an app of theirs.
+ */
+const asOther = async (
+    t: TestContext,
+    run: (runAsApp: (inApp: () => Promise<void>) => Promise<void>) => Promise<void>,
+): Promise<void> => {
+    const session = t.env.users.other.token;
+    // setAuthToken keeps an app's identity, so it is put back afterwards.
+    const sdk = t.puter as unknown as { appID?: string; appDataPath?: string };
+    const { appID, appDataPath } = sdk;
+    const restore = (token: string) => {
+        t.puter.setAuthToken(token);
+        sdk.appID = appID;
+        sdk.appDataPath = appDataPath;
+    };
+    restore(session);
+    try {
+        await run(async (inApp) => {
+            const name = `teams-suite-${tag()}${tag()}`;
+            const app = (await t.puter.apps.create(name, `https://example.com/${name}`)) as { uid: string };
+            const response = await fetch(`${t.env.apiOrigin}/auth/get-user-app-token`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${session}` },
+                body: JSON.stringify({ app_uid: app.uid }),
+            });
+            t.puter.setAuthToken(((await response.json()) as { token: string }).token);
+            await inApp();
+            restore(session);
+        });
+    } finally {
+        restore(t.env.users.user.token);
+    }
+};
+
+const codeOf = async (run: () => Promise<unknown>): Promise<string | undefined> => {
+    try {
+        await run();
+        return undefined;
+    } catch (e) {
+        return (e as { code?: string }).code;
+    }
+};
 
 export default suite('teams', needsTeams({
     'create returns the team with the caller as owner': async (t) => {
@@ -44,6 +89,7 @@ export default suite('teams', needsTeams({
         t.assert.ok(typeof team.uid === 'string' && team.uid.length > 0, 'uid should be set');
         t.assert.equal(team.name, 'Teams Suite create');
         t.assert.equal(team.isOwner, true);
+        t.assert.equal(team.role, 'owner');
     },
 
     'create without a handle leaves it null': async (t) => {
@@ -270,6 +316,22 @@ export default suite('teams', needsTeams({
         await t.puter.teams.enableMember(team.uid, username);
     },
 
+    'the owner gives and takes the admin role': async (t) => {
+        const team = await makeTeam(t, 'role');
+        const username = `tsr${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const roleOf = async () => {
+            const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; role: string }>;
+            return members.find((m) => m.username === username)?.role;
+        };
+
+        t.assert.equal(await roleOf(), 'member');
+        await t.puter.teams.setMemberRole(team.uid, username, 'admin');
+        t.assert.equal(await roleOf(), 'admin');
+        await t.puter.teams.setMemberRole(team.uid, username, null);
+        t.assert.equal(await roleOf(), 'member');
+    },
+
     'deleting a member is refused until it is disabled': async (t) => {
         const team = await makeTeam(t, 'harddelete');
         const username = `tsx${tag()}`;
@@ -326,6 +388,85 @@ export default suite('teams', needsTeams({
             "another account's entries should not be in the caller's own audit",
         );
     },
+
+    'policies are set, resolved for a member, listed and cleared': async (t) => {
+        const team = await makeTeam(t, 'policies');
+        const username = `tsq${tag()}`;
+        await t.puter.teams.createMember(team.uid, { username });
+        const members = (await t.puter.teams.listMembers(team.uid)) as Array<{ username: string; uuid: string }>;
+        const { uuid } = members.find((m) => m.username === username)!;
+
+        await t.puter.teams.setPolicy(team.uid, 'team', { ai: false, sharing: 'team' });
+        await t.puter.teams.setPolicy(team.uid, { userUuid: uuid }, { ai: true });
+
+        const resolved = (await t.puter.teams.getMemberPolicy(team.uid, uuid)) as {
+            policy: Record<string, unknown>; sources: Record<string, string>;
+        };
+        t.assert.equal(resolved.policy.ai, true);
+        t.assert.equal(resolved.sources.ai, 'user');
+        t.assert.equal(resolved.policy.sharing, 'team');
+        t.assert.equal(resolved.sources.email, 'default');
+
+        await t.puter.teams.clearPolicy(team.uid, { userUuid: uuid });
+        const layers = (await t.puter.teams.listPolicies(team.uid)) as Array<{ scope: string }>;
+        t.assert.equal(layers.map((l) => l.scope).join(), 'team');
+    },
+
+    'a policy someone else changed since is not replaced or cleared': async (t) => {
+        const team = await makeTeam(t, 'conflict');
+        const { teams } = t.puter;
+        const seen = (await teams.setPolicy(team.uid, 'team', { ai: false }, { ifUpdatedAt: null })) as { updatedAt: number };
+        await teams.setPolicy(team.uid, 'team', { email: false }, { ifUpdatedAt: seen.updatedAt });
+        for ( const change of [
+            () => teams.setPolicy(team.uid, 'team', {}, { ifUpdatedAt: seen.updatedAt }),
+            () => teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: seen.updatedAt }),
+        ] ) {
+            let code;
+            try {
+                await change();
+            } catch (e) {
+                code = (e as { code?: string }).code;
+            }
+            t.assert.equal(code, 'team_policy_conflict');
+        }
+        const [layer] = (await teams.listPolicies(team.uid)) as Array<{ policy: object; updatedAt: number }>;
+        t.assert.deepEqual(layer.policy, { email: false });
+        await teams.clearPolicy(team.uid, 'team', { ifUpdatedAt: layer.updatedAt });
+        t.assert.equal(((await teams.listPolicies(team.uid)) as unknown[]).length, 0);
+    },
+
+    'a policy with an unknown setting rejects': async (t) => {
+        const team = await makeTeam(t, 'badpolicy');
+        await t.assert.rejects(
+            () => t.puter.teams.setPolicy(team.uid, 'team', { telepathy: false } as never),
+            'an unknown setting should reject',
+        );
+    },
+
+    'an app reads roles from the directory and keeps data for the team': async (t) =>
+        asOther(t, async (runAsApp) => {
+            const { teams } = t.puter;
+            const team = await makeTeam(t, 'app');
+            await teams.update(team.uid, { directoryEnabled: true });
+            t.assert.equal(await codeOf(() => teams.getAppData(team.uid)), 'forbidden');
+
+            await runAsApp(async () => {
+                const [entry] = await teams.listDirectory(team.uid);
+                t.assert.equal(entry.username, t.env.users.other.username);
+                t.assert.equal(entry.role, 'owner');
+                t.assert.deepEqual(await teams.getDirectoryEntry(team.uid, entry.uuid), entry);
+                t.assert.equal(
+                    await codeOf(() => teams.getDirectoryEntry(team.uid, `missing-${tag()}`)),
+                    'not_a_team_member',
+                );
+
+                t.assert.equal(await teams.getAppData(team.uid), null);
+                await teams.setAppData(team.uid, { workspaceId: 'ws-1' });
+                t.assert.deepEqual(await teams.getAppData(team.uid), { workspaceId: 'ws-1' });
+                await teams.deleteAppData(team.uid);
+                t.assert.equal(await teams.getAppData(team.uid), null);
+            });
+        }),
 
     'another user cannot read a team they do not belong to': async (t) => {
         const team = await makeTeam(t, 'isolation');

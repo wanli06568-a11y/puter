@@ -1,21 +1,30 @@
 import { PuterModule } from '../../lib/PuterModule.js';
+import { clearPolicy } from './clearPolicy.js';
 import { create } from './create.js';
 import { createMember } from './createMember.js';
 import { del } from './delete.js';
+import { deleteAppData } from './deleteAppData.js';
 import { deleteMemberAccount } from './deleteMemberAccount.js';
 import { disableMember } from './disableMember.js';
 import { enableMember } from './enableMember.js';
 import { get } from './get.js';
+import { getAppData } from './getAppData.js';
+import { getDirectoryEntry } from './getDirectoryEntry.js';
+import { getMemberPolicy } from './getMemberPolicy.js';
 import { ActivityQueue } from './lib/activityQueue.js';
 import { list } from './list.js';
 import { listAudit } from './listAudit.js';
 import { listDirectory } from './listDirectory.js';
 import { listMembers } from './listMembers.js';
 import { listOwnAudit } from './listOwnAudit.js';
+import { listPolicies } from './listPolicies.js';
 import { reportActivity } from './reportActivity.js';
 import { resendActivation } from './resendActivation.js';
 import { resetPassword } from './resetPassword.js';
 import { resetTwoFactor } from './resetTwoFactor.js';
+import { setAppData } from './setAppData.js';
+import { setMemberRole } from './setMemberRole.js';
+import { setPolicy } from './setPolicy.js';
 import { update } from './update.js';
 
 /** @typedef {import('../../index.js').Puter} Puter */
@@ -26,13 +35,15 @@ import { update } from './update.js';
 const METHODS = [
     'create', 'list', 'get', 'update', 'delete',
     'listMembers', 'createMember', 'resendActivation',
-    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount',
-    'listAudit', 'listOwnAudit', 'listDirectory', 'reportActivity',
+    'disableMember', 'enableMember', 'resetPassword', 'resetTwoFactor', 'deleteMemberAccount', 'setMemberRole',
+    'listAudit', 'listOwnAudit', 'listDirectory', 'getDirectoryEntry', 'reportActivity',
+    'getAppData', 'setAppData', 'deleteAppData',
+    'listPolicies', 'setPolicy', 'clearPolicy', 'getMemberPolicy',
 ];
 
 /**
- * The `puter.teams` module. The public surface (`list`, `listMembers`,
- * `listDirectory`) is read-only; team administration — creating teams,
+ * The `puter.teams` module. The public surface reads teams and keeps the app's
+ * own data for one; team administration — creating teams,
  * provisioning and suspending accounts — only an account's own session can
  * call, and `reportActivity` is limited to apps the deployment allows, so those
  * methods are omitted from the public types below.
@@ -64,11 +75,22 @@ export class TeamsModule extends PuterModule {
     resetPassword = resetPassword;
     resetTwoFactor = resetTwoFactor;
     deleteMemberAccount = deleteMemberAccount;
+    setMemberRole = setMemberRole;
 
     listAudit = listAudit;
     listOwnAudit = listOwnAudit;
     listDirectory = listDirectory;
+    getDirectoryEntry = getDirectoryEntry;
     reportActivity = reportActivity;
+
+    getAppData = getAppData;
+    setAppData = setAppData;
+    deleteAppData = deleteAppData;
+
+    listPolicies = listPolicies;
+    setPolicy = setPolicy;
+    clearPolicy = clearPolicy;
+    getMemberPolicy = getMemberPolicy;
 
     /** @param {Puter} puter */
     constructor (puter) {
@@ -87,8 +109,8 @@ export class TeamsModule extends PuterModule {
 /**
  * The public face of the module: derived from the class, with the internal
  * `puter` handle and queue, the legacy `authToken` accessor, and every method
- * most callers can't use omitted. `list`, `listMembers`, and `listDirectory`
- * are what remains.
+ * most callers can't use omitted. `list`, `listMembers`, `listDirectory`,
+ * `getDirectoryEntry`, and the `AppData` methods are what remains.
  *
  * @typedef {import('../../lib/types.js').OmitMembers<
  *     typeof TeamsModule,
@@ -96,8 +118,9 @@ export class TeamsModule extends PuterModule {
  *     | 'create' | 'get' | 'update' | 'delete'
  *     | 'createMember' | 'resendActivation'
  *     | 'disableMember' | 'enableMember' | 'resetPassword' | 'resetTwoFactor'
- *     | 'deleteMemberAccount'
+ *     | 'deleteMemberAccount' | 'setMemberRole'
  *     | 'listAudit' | 'listOwnAudit' | 'reportActivity'
+ *     | 'listPolicies' | 'setPolicy' | 'clearPolicy' | 'getMemberPolicy'
  * >} TeamsConstructor
  */
 
