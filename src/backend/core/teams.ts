@@ -41,6 +41,8 @@ export interface TeamRow {
     require_2fa: number;
     /** The most accounts it may hold; null for what its owner's plan gives. */
     seat_cap: number | null;
+    /** Whether apps it allows may manage its people. */
+    apps_manage_enabled: number;
 }
 
 /** `null` is an ordinary member. The owner is `TeamRow.owner_user_id`. */
@@ -121,6 +123,5 @@ export interface TeamServiceContract {
     captureSeatForBilling(userId: number): Promise<unknown | null>;
     emitSeatDeleted(seat: unknown): void;
     forgetSeat(seat: unknown): Promise<void>;
-    releaseUnconfirmedSeatEmail(userId: number): Promise<boolean>;
     recordPasswordSelfChange(userId: number): Promise<void>;
 }
