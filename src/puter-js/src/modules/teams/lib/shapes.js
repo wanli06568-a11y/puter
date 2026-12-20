@@ -22,6 +22,8 @@ export function toTeam (row) {
         createdAt: /** @type {string} */ (row.created_at),
         // From `get()`, for the team's owner and admins.
         ...(row.seats ? { seats: /** @type {import('../types.js').TeamSeats} */ (row.seats) } : {}),
+        // For the team's owner and admins.
+        ...(typeof row.appsManageEnabled === 'boolean' ? { appsManageEnabled: row.appsManageEnabled } : {}),
     };
 }
 
@@ -68,6 +70,58 @@ export function toAuditEntry (row) {
         username: /** @type {string | null} */ (row.username ?? null),
         actorUsername: /** @type {string | null} */ (row.actor_username ?? null),
         createdAt: /** @type {string} */ (row.created_at),
+    };
+}
+
+/**
+ * A subteam is already camelCase on the wire; this keeps only its known fields.
+ *
+ * @param {Record<string, unknown>} row
+ * @returns {import('../types.js').TeamSubteam}
+ */
+export function toSubteam (row) {
+    return {
+        uid: /** @type {string} */ (row.uid),
+        name: /** @type {string} */ (row.name),
+        managedBy: /** @type {import('../types.js').TeamSubteam['managedBy']} */ (row.managedBy),
+        description: /** @type {string | null} */ (row.description ?? null),
+        // Managers only.
+        ...(row.externalId !== undefined ? { externalId: /** @type {string | null} */ (row.externalId) } : {}),
+        memberCount: /** @type {number} */ (row.memberCount),
+        version: /** @type {number} */ (row.version),
+        createdAt: /** @type {number} */ (row.createdAt),
+        updatedAt: /** @type {number} */ (row.updatedAt),
+    };
+}
+
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {import('../types.js').TeamSubteamMember}
+ */
+export function toSubteamMember (row) {
+    return {
+        uuid: /** @type {string} */ (row.uuid),
+        username: /** @type {string} */ (row.username),
+        addedAt: /** @type {number} */ (row.addedAt),
+        // Managers only.
+        ...(typeof row.disabled === 'boolean' ? { disabled: row.disabled } : {}),
+        ...(typeof row.passwordPending === 'boolean' ? { passwordPending: row.passwordPending } : {}),
+    };
+}
+
+/**
+ * @param {Record<string, unknown>} row
+ * @returns {import('../types.js').TeamSubteamMemberResult}
+ */
+export function toSubteamMemberResult (row) {
+    return {
+        userUuid: /** @type {string} */ (row.userUuid),
+        op: /** @type {'add' | 'remove'} */ (row.op),
+        status: /** @type {import('../types.js').TeamSubteamMemberResult['status']} */ (row.status),
+        ...(typeof row.code === 'string'
+            ? { code: /** @type {import('../types.js').TeamSubteamMemberResult['code']} */ (row.code) }
+            : {}),
+        ...(typeof row.limit === 'number' ? { limit: row.limit } : {}),
     };
 }
 

@@ -23,6 +23,8 @@
  * @property {boolean} require2fa Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
  * @property {string} createdAt When the team was created, in `YYYY-MM-DDTHH:MM:SSZ` format.
  * @property {TeamSeats} [seats] From `Teams.get()`, for the team's owner and admins only.
+ * @property {boolean} [appsManageEnabled] Whether the team's owner lets apps Puter allows manage
+ * the team's members. For the team's owner and admins only.
  */
 
 /**
@@ -51,6 +53,11 @@
  * @property {string | null} [handle] A new handle, or `null` to release the current one.
  * @property {boolean} [directoryEnabled] Whether apps acting for a member may read the member list.
  * Off by default; turning it on is recorded in the team's audit log.
+ * @property {boolean} [require2fa] Whether the accounts this team provisioned, its admins and its owner must hold 2FA.
+ * The caller and the team's owner need 2FA on their own accounts first.
+ * @property {boolean} [appsManageEnabled] Whether apps Puter allows may manage the team's members
+ * for its owner and admins. The owner's own session only; recorded in the team's audit log.
+ * Send it on its own: with any other attribute the call rejects with `bad_request`.
  */
 
 /**
@@ -159,19 +166,19 @@
  */
 
 /**
- * Who a policy is for: everyone in the team, the accounts with a role, or one
- * account.
+ * Who a policy is for: everyone in the team, the accounts with a role, the
+ * accounts in a subteam, or one account.
  *
- * @typedef {'team' | { role: 'admin' | 'member' } | { userUuid: string }} TeamPolicyTarget
+ * @typedef {'team' | { role: 'admin' | 'member' } | { subteamUid: string } | { userUuid: string }} TeamPolicyTarget
  */
 
 /**
- * The settings made for the team, a role or an account.
+ * The settings made for the team, a role, a subteam or an account.
  *
  * @typedef {Object} TeamPolicyLayer
- * @property {'team' | 'role' | 'user'} scope Who the settings are for.
- * @property {string | null} scopeId The role, or the account's uuid. `null` for the team.
- * @property {string | null} username The account's username. `null` for the team and roles.
+ * @property {'team' | 'role' | 'subteam' | 'user'} scope Who the settings are for.
+ * @property {string | null} scopeId The role, the subteam's uid, or the account's uuid. `null` for the team.
+ * @property {string | null} username The account's username. `null` for the team, roles and subteams.
  * @property {Partial<TeamPolicy>} policy Only the keys that are set.
  * @property {number | null} updatedAt When it last changed, in milliseconds. `null` once cleared.
  */
@@ -193,9 +200,96 @@
 /**
  * @typedef {Object} ResolvedTeamPolicy
  * @property {TeamPolicy} policy What the account may do.
- * @property {Record<keyof TeamPolicy, 'user' | 'role' | 'team' | 'default'>} sources Where each value comes from.
+ * @property {Record<keyof TeamPolicy, 'user' | 'subteam' | 'role' | 'team' | 'default'>} sources Where each value comes from.
  * @property {number | null} updatedAt When the account's own settings last changed, in milliseconds. `null` if it has none.
  * @property {TeamPolicyApp[]} apps The apps `policy` names.
+ */
+
+/**
+ * A subteam's settings, from `Teams.getSubteamPolicy()`, with the apps they name.
+ *
+ * @typedef {TeamPolicyLayer & { apps: TeamPolicyApp[] }} TeamSubteamPolicy
+ */
+
+/**
+ * A named group of a team's accounts. A subteam holds accounts, never other
+ * subteams.
+ *
+ * @typedef {Object} TeamSubteam
+ * @property {string} uid The subteam's unique identifier.
+ * @property {string} name Its name. Names of subteams made in the team don't have to be unique.
+ * @property {'team' | 'directory'} managedBy `directory` for one the team's directory sync made: its name and
+ * members change there, and only its description and settings can change through `puter.teams`.
+ * @property {string | null} description
+ * @property {string | null} [externalId] The identity provider's id for the group. Sent to the team's owner and admins, in their own session, only.
+ * @property {number} memberCount How many accounts it holds, of those the caller can see.
+ * @property {number} version Goes up with every change to the subteam, its members included.
+ * @property {number} createdAt When it was made, in epoch milliseconds.
+ * @property {number} updatedAt When it or its members last changed, in epoch milliseconds.
+ */
+
+/**
+ * A page of `Teams.listSubteams()`.
+ *
+ * @typedef {import('../../lib/types.js').ListPage<TeamSubteam>} TeamSubteamPage
+ */
+
+/**
+ * What narrows `Teams.listSubteams()`.
+ *
+ * @typedef {Object} TeamSubteamFilter
+ * @property {string} [userUuid] The subteams this account is in. Anyone other than the team's owner and admins
+ * may only pass their own.
+ * @property {string} [name] Subteams with this name, ignoring case.
+ * @property {string} [namePrefix] Subteams whose name starts with this, compared like `name`. Not with `name`.
+ * @property {string} [externalId] The subteam with this identity provider id. The team's owner and admins, in their own session, only.
+ */
+
+/**
+ * An account in a subteam.
+ *
+ * @typedef {Object} TeamSubteamMember
+ * @property {string} uuid The account's identifier.
+ * @property {string} username
+ * @property {number} addedAt When it was added to the subteam, in epoch milliseconds.
+ * @property {boolean} [disabled] Whether the account is suspended; sent to the team's owner and admins, in their own session, only.
+ * @property {boolean} [passwordPending] True until the account sets its own password; sent to the team's owner and admins, in their own session, only.
+ */
+
+/**
+ * Options for `Teams.createSubteam()`.
+ *
+ * @typedef {Object} CreateSubteamOptions
+ * @property {string} name 1 to 256 characters.
+ * @property {string | null} [description] Up to 500 characters.
+ */
+
+/**
+ * What `Teams.updateSubteam()` changes. Omitted fields are left alone.
+ *
+ * @typedef {Object} UpdateSubteamAttributes
+ * @property {string} [name] 1 to 256 characters.
+ * @property {string | null} [description] Up to 500 characters, or `null` to clear it.
+ */
+
+/**
+ * The accounts `Teams.changeSubteamMembers()` adds and removes, by uuid. Up to
+ * 100 in all.
+ *
+ * @typedef {Object} TeamSubteamMemberChange
+ * @property {string[]} [add]
+ * @property {string[]} [remove]
+ */
+
+/**
+ * What happened to one account of a subteam change.
+ *
+ * @typedef {Object} TeamSubteamMemberResult
+ * @property {string} userUuid
+ * @property {'add' | 'remove'} op
+ * @property {'added' | 'already_member' | 'removed' | 'not_member' | 'refused'} status
+ * @property {'not_a_team_member' | 'subteam_limit_reached'} [code] Why the account was refused.
+ * @property {number} [limit] With `subteam_limit_reached`: how many of the team's subteams an account can be in.
  */
 
 /**
