@@ -2,6 +2,12 @@
 
 New features, changes, and fixes in Puter.js and the Puter APIs, grouped by day, newest first.
 
+## December 21, 2026
+
+- Changed [`puter.fs.share()`](/FS/share/) from an app so it rejects with `forbidden` when it asks for a new level on a share or invite the app didn't create. An invite an app sent that nobody has claimed yet is dropped when the user removes the app.
+- Fixed apps reaching an item shared with "anyone with the link" without a grant from the user, and sharing a file they could read only because it's in a Public folder.
+- Changed the `claude-opus` and `claude-opus-latest` model names in [`puter.ai.chat()`](/AI/chat/) to point to Claude Opus 5.6 instead of Claude Opus 5.5, and `claude-sonnet` and `claude-sonnet-latest` to point to Claude Sonnet 5.6 instead of Claude Sonnet 5.5. To keep the earlier models, use `claude-opus-5-5` or `claude-sonnet-5-5`.
+
 ## December 19, 2026
 
 - Changed every `puter.teams` list method, such as [`puter.teams.list()`](/Teams/list/), [`puter.teams.listDirectory()`](/Teams/listDirectory/) and [`puter.teams.listMembers()`](/Teams/listMembers/), to resolve one page `{ items, cursor, total }` instead of an array. Read `items`, or pass `stream: true` to get every page.
