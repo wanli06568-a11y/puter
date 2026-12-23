@@ -57,6 +57,8 @@ export interface IRedisConfig {
     commandTimeoutMs?: number;
     /** Ms commands reject unsent after a timeout, bar one probe. Default 5000. */
     failFastMs?: number;
+    /** Ms a connection owing a reply may stay silent. Default 5000; 0 off. */
+    socketTimeoutMs?: number;
 }
 
 /**
@@ -881,6 +883,11 @@ interface IConfigOptional {
      * cannot execute the TypeScript sources.
      */
     import_ts_extensions?: boolean;
+    /**
+     * Extensions to skip at boot, for debugging: the folder name, or the file
+     * name without its extension.
+     */
+    disabledExtensions?: string[];
     /** Optional dev-time frontend watcher overrides. */
     devwatch: IDevWatcherConfig;
 
