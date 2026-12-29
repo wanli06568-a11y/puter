@@ -41,6 +41,7 @@ import {
     runWithConcurrencyLimit,
     runWithConcurrencyLimitSettled,
 } from '../../util/concurrency.js';
+import { isMissingParentViolation } from '../../util/dbError.js';
 import { entryNamesMatch } from '../../util/entryNames.js';
 import { fitsCharset } from '../../util/narrowCharset.js';
 import { PURGE_ROOT_PREFIX } from '../../util/purgeRoot.js';
@@ -2974,6 +2975,26 @@ export class FSEntryStore extends PuterStore {
     // -- Non-file entry creation (dirs, shortcuts, symlinks, touch) ------
 
     /**
+     * A write whose row names others, such as its parent. A cached or replica
+     * copy can still show one the primary has deleted.
+     */
+    async #writeReferencing(
+        sql: string,
+        params: unknown[],
+    ): Promise<WriteResult> {
+        try {
+            return await this.clients.db.write(sql, params);
+        } catch (err) {
+            if (!isMissingParentViolation(err)) throw err;
+            throw new HttpError(
+                409,
+                'An item this write depends on was removed',
+                { legacyCode: 'conflict', cause: err },
+            );
+        }
+    }
+
+    /**
      * Create a single non-file entry: directory, shortcut, or symlink.
      *
      * Unlike `batchCreateEntries` (which is geared to S3-backed files), these
@@ -3025,7 +3046,7 @@ export class FSEntryStore extends PuterStore {
             Boolean(input.immutable),
         );
 
-        const written = await this.clients.db.write(
+        const written = await this.#writeReferencing(
             `INSERT INTO fsentries (
                 uuid,
                 user_id,
@@ -3669,6 +3690,14 @@ export class FSEntryStore extends PuterStore {
     // NOTE: linear scan under the path prefix index; optimize later if it
     // becomes hot (e.g., incremental size counters or materialized totals).
     async getSubtreeSize(userId: number, pathPrefix: string): Promise<number> {
+        return (await this.getSubtreeTotals(userId, pathPrefix)).size;
+    }
+
+    /** Bytes and entries at and under `pathPrefix`. */
+    async getSubtreeTotals(
+        userId: number,
+        pathPrefix: string,
+    ): Promise<{ size: number; entries: number }> {
         const normalizedPrefix = this.#normalizePath(pathPrefix);
         const likePattern =
             normalizedPrefix === '/'
@@ -3679,10 +3708,16 @@ export class FSEntryStore extends PuterStore {
             likePattern,
         );
         const rows = (await this.clients.db.read(
-            `SELECT COALESCE(SUM(size), 0) AS total FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
+            `SELECT COALESCE(SUM(size), 0) AS total, COUNT(*) AS entries FROM fsentries WHERE user_id = ? AND (path = ? OR ${this.#pathLikeAny(patterns)})`,
             [userId, normalizedPrefix, ...patterns],
-        )) as unknown as { total: number | string }[];
-        return Number(rows[0]?.total ?? 0);
+        )) as unknown as {
+            total: number | string;
+            entries: number | string;
+        }[];
+        return {
+            size: Number(rows[0]?.total ?? 0),
+            entries: Number(rows[0]?.entries ?? 0),
+        };
     }
 
     // Simple case-insensitive substring search on name, scoped to one user.
@@ -3804,7 +3839,7 @@ export class FSEntryStore extends PuterStore {
         const previous =
             patch.path !== undefined ? await this.getEntryByUuid(uuid) : null;
 
-        await this.clients.db.write(
+        await this.#writeReferencing(
             `UPDATE fsentries SET ${assignments.join(', ')} WHERE uuid = ?`,
             [...values, uuid],
         );

@@ -78,14 +78,16 @@ export function isMissingObjectError(err: unknown): boolean {
     );
 }
 
+const INCOMPLETE_BODY = 'IncompleteBody';
+
 /**
- * True when the store rejected an upload because the body ended before the
- * length it was sent with.
+ * True when an upload failed because its body ended before the length it was
+ * sent with.
  */
 export function isIncompleteBodyError(err: unknown): boolean {
     if (!err || typeof err !== 'object') return false;
     const e = err as { name?: unknown; Code?: unknown };
-    return e.name === 'IncompleteBody' || e.Code === 'IncompleteBody';
+    return e.name === INCOMPLETE_BODY || e.Code === INCOMPLETE_BODY;
 }
 
 /**
@@ -181,10 +183,14 @@ export class S3ObjectStore extends PuterStore {
         return this.clients.s3.partSize;
     }
 
+    // The client can ask for a part size. One that isn't a finite number would
+    // leave the part URLs without a length to bind, so the default is used.
     #resolveMultipartPartSize(requestedPartSize?: number): number {
         return Math.max(
             this.getMaxSingleUploadSize(),
-            requestedPartSize ?? this.getMultipartPartSize(),
+            Number.isFinite(requestedPartSize)
+                ? (requestedPartSize as number)
+                : this.getMultipartPartSize(),
         );
     }
 
@@ -523,6 +529,17 @@ export class S3ObjectStore extends PuterStore {
             const onBodyError = (error: unknown) => abort.abort(error);
             const streamed = input.body instanceof Readable ? input.body : null;
             streamed?.once('error', onBodyError);
+            // A store answers a short body late or not at all, so don't wait.
+            let endedShort = false;
+            const onBodyEnd = () => {
+                const sent = input.streamedSize?.();
+                if (sent === undefined || resolvedContentLength === undefined)
+                    return;
+                if (sent >= resolvedContentLength) return;
+                endedShort = true;
+                abort.abort();
+            };
+            streamed?.once('end', onBodyEnd);
             try {
                 await client.send(
                     new PutObjectCommand({
@@ -544,6 +561,14 @@ export class S3ObjectStore extends PuterStore {
                     { abortSignal: abort.signal },
                 );
             } catch (error) {
+                if (endedShort) {
+                    throw Object.assign(
+                        new Error('Upload body ended before its length', {
+                            cause: error,
+                        }),
+                        { name: INCOMPLETE_BODY },
+                    );
+                }
                 if (
                     streamed &&
                     (error as { name?: unknown } | null)?.name ===
@@ -554,6 +579,7 @@ export class S3ObjectStore extends PuterStore {
                 throw error;
             } finally {
                 streamed?.off('error', onBodyError);
+                streamed?.off('end', onBodyEnd);
             }
             return;
         }

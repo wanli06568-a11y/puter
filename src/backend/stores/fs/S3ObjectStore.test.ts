@@ -474,6 +474,45 @@ describe('S3ObjectStore object round trips', () => {
         );
     });
 
+    it.each([Infinity, NaN, 'abc'])(
+        'binds part URLs when the requested part size is %s',
+        async (requestedPartSize) => {
+            const key = uuidv4();
+            const defaultPartSize = Math.max(
+                store().getMaxSingleUploadSize(),
+                store().getMultipartPartSize(),
+            );
+            const result = await store().createSignedUploadUrl(
+                {
+                    bucket,
+                    objectKey: key,
+                    size: defaultPartSize * 2 + 1,
+                    contentType: 'application/octet-stream',
+                    uploadMode: 'multipart',
+                    expiresInSeconds: 900,
+                    multipartPartSize: requestedPartSize as number,
+                },
+                region,
+            );
+
+            expect(result.multipartPartSize).toBe(defaultPartSize);
+            expect(result.multipartPartCount).toBe(3);
+            expect(result.multipartPartUrls).toHaveLength(3);
+            expect(
+                new URL(
+                    result.multipartPartUrls?.[0]?.url as string,
+                ).searchParams.get('X-Amz-SignedHeaders'),
+            ).toContain('content-length');
+
+            await store().abortMutipartUpload(
+                result.multipartUploadId as string,
+                region,
+                bucket,
+                key,
+            );
+        },
+    );
+
     it('leaves part URLs unbound when the declared sizes are not supplied', async () => {
         const key = uuidv4();
         const opened = await store().createSignedUploadUrl(
@@ -978,6 +1017,56 @@ describe('S3ObjectStore telling a stalled upload body from a store failure', () 
                 upload(failing(command, error, 4), streamed()),
             ).rejects.toBe(error);
         }
+    });
+});
+
+describe('S3ObjectStore with a body that ends short of its length', () => {
+    /** A store that reads the whole body, then never answers. */
+    const silentUpload = (size: number, body: Readable) => {
+        const { store, send } = makeFakeStore({ maxSingleUploadSize: 100 });
+        send.mockImplementation((async (
+            command: { input: { Body: Readable } },
+            { abortSignal }: { abortSignal: AbortSignal },
+        ) => {
+            for await (const _chunk of command.input.Body) {
+                // drain
+            }
+            if (!abortSignal.aborted) {
+                await new Promise((_, reject) => {
+                    abortSignal.addEventListener('abort', () =>
+                        reject(abortSignal.reason),
+                    );
+                });
+            }
+            throw abortSignal.reason;
+        }) as never);
+        return store.uploadFromServer(
+            {
+                bucket,
+                objectKey: 'k',
+                contentType: 'text/plain',
+                body,
+                sizeHint: size,
+                streamedSize: () => 3,
+            },
+            region,
+        );
+    };
+
+    it('fails without waiting for the store', async () => {
+        const failure = silentUpload(5, Readable.from([Buffer.from('abc')]));
+        await expect(failure).rejects.toSatisfy(isIncompleteBodyError);
+    });
+
+    it('keeps the error of a source that failed part way', async () => {
+        const lost = new Error('source went away');
+        const body = Readable.from(
+            (async function* () {
+                yield Buffer.from('abc');
+                throw lost;
+            })(),
+        );
+        await expect(silentUpload(5, body)).rejects.toBe(lost);
     });
 });
 
