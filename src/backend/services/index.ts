@@ -35,6 +35,11 @@ import { EventForwardService } from './events/EventForwardService';
 import { EventsService } from './events/EventsService';
 import { AppFeedbackService } from './feedback/AppFeedbackService';
 import { FSService } from './fs/FSService';
+import { FileVersionService } from './fs/FileVersionService';
+import { VersionHistoryService } from './fs/VersionHistoryService';
+import { FileMetadataService } from './fileMetadata/FileMetadataService';
+import { FileSearchQueryService } from './fileSearch/FileSearchQueryService';
+import { FileSearchService } from './fileSearch/FileSearchService';
 import { KvShareService } from './kvShare/KvShareService';
 import { ServerHealthService } from './health/ServerHealthService';
 import { PuterHomepageService } from './homepage/PuterHomepageService';
@@ -47,6 +52,7 @@ import { PermissionService } from './permission/PermissionService';
 import { ProfileService } from './profile/ProfileService';
 import { OpenAIRealtimeRelayService } from './realtime/OpenAIRealtimeRelayService';
 import { DefaultUserService } from './selfhosted/DefaultUserService';
+import { PublicLinkService } from './share/PublicLinkService';
 import { ShareNotificationService } from './share/ShareNotificationService';
 import { ShareService } from './share/ShareService';
 import { SocketService } from './socket/SocketService';
@@ -71,11 +77,17 @@ declare module './types' {
         permission: PermissionService;
         acl: ACLService;
         share: ShareService;
+        publicLink: PublicLinkService;
         shareNotification: ShareNotificationService;
         profile: ProfileService;
         token: TokenService;
         auth: AuthService;
         fs: FSService;
+        fileMetadata: FileMetadataService;
+        fileSearch: FileSearchService;
+        fileVersion: FileVersionService;
+        versionHistory: VersionHistoryService;
+        fileSearchQuery: FileSearchQueryService;
         appPermission: AppPermissionService;
         subdomainPermission: SubdomainPermissionService;
         recommendedApps: RecommendedAppsService;
@@ -126,9 +138,17 @@ export const puterServices = {
     token: TokenService,
     auth: AuthService,
     fs: FSService,
+    // `fs`, `fileMetadata` and `fileSearch` reach each other at call time only.
+    fileMetadata: FileMetadataService,
+    fileSearch: FileSearchService,
+    fileVersion: FileVersionService,
+    versionHistory: VersionHistoryService,
+    fileSearchQuery: FileSearchQueryService,
     // Needs acl (setUserUser), permission (canManagePermission) and fs
     // (ancestor chains), so it follows all three.
     share: ShareService,
+    // Reads content through `fs` and asks `metering` about the owner's plan.
+    publicLink: PublicLinkService,
     // Delivery only; it reaches `notification` at call time, so its position
     // relative to that service does not matter.
     shareNotification: ShareNotificationService,

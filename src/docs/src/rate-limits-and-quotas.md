@@ -11,7 +11,7 @@ Three independent checks can stop a request:
 | ----------------- | ---------------------------------------------------------------- | --------------------------------------- | ----------------------------- |
 | **Usage credit**  | What usage costs (AI, requests, egress, KV, storage, workers)    | Monthly, per plan                       | `402` `insufficient_funds`    |
 | **Rate limit**    | How many requests are made in a window                           | Rolling window (10 s, 1 min or 1 h)     | `429` `too_many_requests`     |
-| **Storage quota** | How many bytes are stored                                        | When the user deletes files or upgrades | `413` `storage_limit_reached` |
+| **Storage quota** | How many bytes are stored, [earlier versions](/FS/listVersions/) included | When the user deletes files or upgrades | `413` `storage_limit_reached` |
 
 Credit doesn't buy rate-limit headroom, and an empty balance doesn't block reads that cost nothing.
 
@@ -77,6 +77,7 @@ The reserve covers these calls:
 - The key-value methods [`get()`](/KV/get/), [`set()`](/KV/set/), [`update()`](/KV/update/), [`add()`](/KV/add/), [`incr()`](/KV/incr/), [`decr()`](/KV/decr/), [`expire()`](/KV/expire/) and [`expireAt()`](/KV/expireAt/), and [`list()`](/KV/list/) when it returns values or a total. While the reserve lasts, [`remove()`](/KV/remove/) resolves to the updated value. The methods [`del()`](/KV/del/), [`remove()`](/KV/remove/), [`flush()`](/KV/flush/) and a keys-only [`list()`](/KV/list/) need no credit at all.
 - [`puter.teams.getAppConfig()`](/Teams/getAppConfig/) and [`puter.teams.setAppConfig()`](/Teams/setAppConfig/). [`puter.teams.deleteAppConfig()`](/Teams/deleteAppConfig/) needs no credit at all.
 - Reading, writing and copying files with [`puter.fs.read()`](/FS/read/), [`puter.fs.write()`](/FS/write/), [`puter.fs.upload()`](/FS/upload/) and [`puter.fs.copy()`](/FS/copy/), signing file URLs, and reading a file through a URL from [`puter.fs.getReadURL()`](/FS/getReadURL/).
+- File metadata and search with [`puter.fs.setMetadata()`](/FS/setMetadata/), [`puter.fs.scanMetadata()`](/FS/scanMetadata/), [`puter.fs.search()`](/FS/search/) and [`puter.fs.searchCounts()`](/FS/searchCounts/). A name search and [`puter.fs.getMetadata()`](/FS/getMetadata/) need no credit at all.
 
 Only these calls spend the reserve. Other usage, such as a hosted site's traffic or AI calls, never draws on it.
 
@@ -86,6 +87,8 @@ The main costs:
 - **Requests**: a small flat cost per request, whatever its size.
 - **AI**: priced per model. `puter.ai.listModels()` lists the models, and `GET /metering/allCosts` returns the per-model rates.
 - **KV and storage operations**: small per-operation costs. Reads served from cache cost a fraction of uncached reads.
+- **File metadata**: $0.015 per 1,000 files whose metadata is set, copied or read from a photo, counted once for every started KB of metadata the file has then. A file's owner pays for what is read from a photo, and otherwise the user making the call pays. Reading the photos that an account already has when its files are first indexed is free.
+- **Search**: $0.0002 per second the database works on a [`search()`](/FS/search/) or [`searchCounts()`](/FS/searchCounts/) call. That's a few milliseconds for a few hundred files. Counts in a library of over 100,000 files can take a few seconds.
 
 For AI:
 
@@ -387,23 +390,50 @@ Per minute unless stated:
 | Multipart upload calls                    | 2,400 | 1,200 | 600       |
 | Mutations (mkdir/rename/delete/move/copy) | 1,200 | 900   | 600       |
 | Mutations, sustained (per hour)           | 6,000 | 3,000 | 1,800     |
-| Search                                    | 60    | 30    | 10        |
+| Name search by an app without `path`      | 60    | 30    | 10        |
 | `space()`                                 | 60    | 30    | 15        |
 | Sign a URL                                | 300   | 150   | 60        |
 | Set a file's thumbnail                    | 120   | 60    | 30        |
+| [`getMetadata()`](/FS/getMetadata/), shared with `stat` | 1,200 | 600 | 300 |
+| [`setMetadata()`](/FS/setMetadata/), counted as Mutations | 1,200 | 900 | 600 |
+| [`scanMetadata()`](/FS/scanMetadata/), shared with other helper calls | 120 | 60 | 30 |
+| [`search()`](/FS/search/) | 300 | 150 | 60 |
+| [`searchCounts()`](/FS/searchCounts/), shared with [`search()`](/FS/search/) calls that set `includeTotal` | 120 | 60 | 30 |
+| [`listVersions()`](/FS/listVersions/) | 300 | 120 | 60 |
+| [`read()`](/FS/read/) with `version`, counted as `read` | 600 | 300 | 120 |
+| [`restoreVersion()`](/FS/restoreVersion/), counted as `write` | 300 | 120 | 30 |
 
 | Concurrency | Paid | Free | Anonymous |
 | ----------- | ---- | ---- | --------- |
 | `read`      | 10   | 5    | 3         |
 | `write`     | 15   | 6    | 3         |
 | Search      | 5    | 2    | 2         |
+| [`setMetadata()`](/FS/setMetadata/) | 8 | 4 | 2 |
+| [`searchCounts()`](/FS/searchCounts/) | 5 | 2 | 2 |
 
 | Limit | Value | Scope |
 | ----- | ----- | ----- |
 | Uploads in progress | 10,000 | Per user, all apps |
 | Path length | 4,096 characters | Per path |
+| Files in one [`setMetadata()`](/FS/setMetadata/) | 500 | Per request |
+| Metadata on the files of one [`setMetadata()`](/FS/setMetadata/) together, after the change | 25,000 values and 4 MB | Per request |
+| Metadata on one file | 100 fields, 32 KB, 300 values, and 15,000 characters of different words | Per file |
+| Metadata text value | 2,000 characters | Per value |
+| Metadata list value | 200 strings of 128 characters each | Per value |
+| Fields read from a photo's own XMP properties | 30 | Per file |
+| Items in one [`search()`](/FS/search/) page | 200 (50 by default) | Per request |
+| [`searchCounts()`](/FS/searchCounts/) fields | 10, with 50 values each | Per request |
+| Shared items that [`search()`](/FS/search/) without `path` looks in | 100, folders counted with everything inside them as one, split equally between the people who shared them | Per request |
+| Time spent counting, for [`searchCounts()`](/FS/searchCounts/) or `includeTotal`. What isn't counted by then is left out | 5 s | Per request |
+| Expiry of a [link without an account](/FS/share/#links-that-work-without-an-account) | 366 days | Per link |
+| Opening a link without an account and listing its folders | 3,000/min | Per link, all visitors |
+| Previews and downloads through a link without an account | 6,000/min, 200 at once | Per link, all visitors |
+| Words that count in a [`search()`](/FS/search/) query | 20, in up to 1,000 characters | Per request |
+| [`search()`](/FS/search/) conditions | 20 keys, 100 values each and 200 in all, 2,000 characters per value | Per request |
 | File or folder name length | 767 characters | Per name |
 | Entries in one `readdir` response | 10,000 (1,000 per page by default when paginated or `recursive`) | Per request |
+| Entries in one `readdir` page with `customMetadata` | 1,000 | Per request |
+| Metadata in one `readdir` or [`search()`](/FS/search/) page. The page ends early and `cursor` goes on from there | 4 MB | Per request |
 | Levels a `recursive` `readdir` descends | 10 | Per request |
 | Files and folders in one `startBatchWrite`, `completeBatchWrite` or `batchWrite` | 500 | Per request |
 | Paths in one `delete()` | 500 | Per request |
@@ -425,7 +455,7 @@ Per minute unless stated:
 
 Non-write operations (mkdir/shortcut/move/delete) inside a legacy `/batch` request also count against the Mutations limits above.
 
-A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`). `puter.fs.upload()` already splits larger uploads into requests of 500. A signed-URL write body over its cap fails with `413` and leaves the file as it was.
+A request over one of the per-request caps fails as a whole before any item is processed, with `400 bad_request` (`413` for legacy `/batch`, `400 metadata_too_large` for what the files of one `setMetadata()` hold). `puter.fs.upload()` already splits larger uploads into requests of 500. A signed-URL write body over its cap fails with `413` and leaves the file as it was.
 
 An upload is in progress from `startWrite`/`startBatchWrite` (which `puter.fs.upload()` and `puter.fs.write()` use) until it completes, is cancelled, or expires. The count includes uploads by collaborators into the account's folders. Over the limit, new uploads fail with `429 too_many_requests` until some finish.
 
@@ -1072,7 +1102,22 @@ JSON replies validated by the Mistral, OpenAI image and transcription, BytePlus 
 
 Every account has a filesystem quota (200 MiB free; paid plans add more). It counts bytes stored, not bytes transferred, and deleting files frees space immediately. At the limit, writes fail with `413 input_too_large`; reads keep working. `puter.fs.space()` returns `{ capacity, used }`.
 
-An upload reserves its declared size, minus the size of any file it replaces, from the moment it starts. The reservation is released when the upload completes (the real size counts instead), is cancelled, or expires (15 minutes after starting by default, at most 1 hour, plus 5 minutes' grace). An abandoned upload holds its space until it expires. A `startBatchWrite` that doesn't fit fails as a whole, up front. `space()` counts stored bytes only, not reservations.
+An upload reserves its declared size, minus the size of any file it replaces, from the moment it starts. Where the replaced file is kept as an [earlier version](#earlier-versions), only the size of a version that's deleted for it is subtracted. The reservation is released when the upload completes (the real size counts instead), is cancelled, or expires (15 minutes after starting by default, at most 1 hour, plus 5 minutes' grace). An abandoned upload holds its space until it expires. A `startBatchWrite` that doesn't fit fails as a whole, up front. `space()` counts stored bytes only, not reservations.
+
+### Earlier versions
+
+Each account decides how many [earlier versions](/FS/listVersions/) of its files are kept, under Version history on the Account page of the Puter dashboard. The setting covers every file the account owns, whoever writes to it.
+
+| Plan | Kept by default | At most |
+| ---- | --------------- | ------- |
+| Free | None | 2 per file |
+| Paid | 2 per file | 1,000 per file |
+
+The setting can be read and changed 60 / 30 / 15 times a minute.
+
+An overwrite that takes a file over the number deletes its oldest version for good. The new content then only needs room for what it adds to the total. With version history off, an overwrite deletes the content it replaces. When an account lowers the number, older versions of all its files are deleted for good.
+
+When an account moves to a plan that keeps fewer, the versions it has are kept for another 30 days. Then the ones that the new plan doesn't cover are deleted.
 
 ## Request timeouts
 
